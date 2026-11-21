@@ -1,7 +1,42 @@
 """Извлечение сущностей и связей из чанка. Требование FR-1."""
 
+from typing import Literal
+
+from pydantic import BaseModel, ValidationError
+
+from assistant.infra.config import vocabulary
+from assistant.infra.grounding import CODE_TYPES, canonical_name, find_codes
 from assistant.infra.llm import LLMClient
-from assistant.infra.schemas import Chunk, ExtractionResult
+from assistant.infra.schemas import (
+    ENTITY_TYPES,
+    EXTRACTION_SCHEMA,
+    RELATION_SIGNATURES,
+    Chunk,
+    Entity,
+    ExtractionResult,
+    Relation,
+)
+
+EntityType = Literal[*ENTITY_TYPES]
+RelationType = Literal[*RELATION_SIGNATURES]
+
+
+class _EntityData(BaseModel):
+    type: EntityType
+    name: str
+
+
+class _RelationData(BaseModel):
+    subject_type: EntityType
+    subject: str
+    type: RelationType
+    object_type: EntityType
+    object: str
+
+
+class _ExtractionData(BaseModel):
+    entities: list[_EntityData]
+    relations: list[_RelationData]
 
 
 def extract_chunk(chunk: Chunk, llm: LLMClient) -> ExtractionResult:
@@ -14,4 +49,63 @@ def extract_chunk(chunk: Chunk, llm: LLMClient) -> ExtractionResult:
     Функция не падает ни на каком ответе модели: одна повторная попытка, затем пустой результат.
     """
     # TODO: запрос к модели, разбор JSON, проверки по тексту чанка и словарю
-    raise NotImplementedError("Реализуйте extract_chunk")
+
+    result = ExtractionResult(chunk_id=chunk.chunk_id, doc_id=chunk.doc_id)
+    directions = "\n".join(
+        f"{start} -{relation}-> {end}" for relation, (start, end) in RELATION_SIGNATURES.items()
+    )
+    instructions = (
+        "Извлеки только факты из документа и верни JSON со списками entities и relations.\n"
+        f"Типы сущностей: {', '.join(ENTITY_TYPES)}.\n"
+        f"Направления связей:\n{directions}\n"
+        "Для регламента только о плановых работах без кода ошибки верни пустые списки."
+    )
+
+    for attempt in range(2):
+        if attempt:
+            instructions += "\nИсправь формат: верни только JSON без пояснений."
+        response = llm.chat(
+            [{"role": "system", "content": instructions}, {"role": "user", "content": chunk.text}],
+            json_schema=EXTRACTION_SCHEMA,
+            max_tokens=2048,
+        )
+        try:
+            data = _ExtractionData.model_validate_json(response.content)
+        except ValidationError:
+            continue
+        break
+    else:
+        return result
+
+    codes = set(find_codes(chunk.text))
+    names = vocabulary()
+
+    def checked_entity(kind: str, name: str) -> Entity | None:
+        canonical = canonical_name(kind, name, names)
+        if canonical is None or (kind in CODE_TYPES and canonical not in codes):
+            return None
+        return Entity(kind, canonical)
+
+    for item in data.entities:
+        entity = checked_entity(item.type, item.name)
+        if entity is None:
+            result.dropped += 1
+        elif entity not in result.entities:
+            result.entities.append(entity)
+
+    for item in data.relations:
+        subject = checked_entity(item.subject_type, item.subject)
+        target = checked_entity(item.object_type, item.object)
+        if subject is None or target is None:
+            result.dropped += 1
+            continue
+        relation = Relation(subject, item.type, target)
+        if not relation.matches_schema():
+            result.dropped += 1
+            continue
+        result.relations.append(relation)
+        for entity in (subject, target):
+            if entity not in result.entities:
+                result.entities.append(entity)
+
+    return result
