@@ -51,13 +51,40 @@ def extract_chunk(chunk: Chunk, llm: LLMClient) -> ExtractionResult:
     # TODO: запрос к модели, разбор JSON, проверки по тексту чанка и словарю
 
     result = ExtractionResult(chunk_id=chunk.chunk_id, doc_id=chunk.doc_id)
+    meanings = {
+        "BELONGS_TO": "модель входит в линейку",
+        "HAS_PART": "деталь установлена в модели",
+        "IS_A": "деталь с этим номером относится к указанному виду узлов",
+        "INDICATES": "код ошибки указывает на отказ узла",
+        "FIXED_BY": "для устранения ошибки применяется регламент",
+        "REPLACED_BY": "старую деталь заменили новой, от старой к новой",
+        "SUPPLIED_BY": "деталь поставляет указанная компания",
+        "FAILED": "в отчёте зафиксирован реальный отказ узла у модели, а не возможная поломка",
+    }
     directions = "\n".join(
-        f"{start} -{relation}-> {end}" for relation, (start, end) in RELATION_SIGNATURES.items()
+        f"{start} -{relation}-> {end}: {meanings[relation]}."
+        for relation, (start, end) in RELATION_SIGNATURES.items()
     )
+    part_example = "«AR-900: установлен компрессор P-9000» → Model:AR-900 -HAS_PART-> Part:P-9000.\n"
+    if chunk.doc_id.startswith("manual_"):
+        part_example = (
+            "«AR-900: установлен компрессор P-9000» → две связи: "
+            "Model:AR-900 -HAS_PART-> Part:P-9000 и Part:P-9000 -IS_A-> Component:компрессор.\n"
+            "В списке узлов для каждой детали извлекай обе эти связи; SUPPLIED_BY их не заменяет.\n"
+        )
     instructions = (
         "Извлеки только факты из документа и верни JSON со списками entities и relations.\n"
         f"Типы сущностей: {', '.join(ENTITY_TYPES)}.\n"
+        "Model — код оборудования (AR-900), ProductLine — название линейки («Арктика»).\n"
+        "В каждой связи subject — начало стрелки, object — её конец. Не меняй их местами.\n"
         f"Направления связей:\n{directions}\n"
+        "Примеры:\n"
+        f"{part_example}"
+        "«E-90 — отказ компрессора» → ErrorCode:E-90 -INDICATES-> Component:компрессор.\n"
+        "«Вместо P-9000 устанавливается P-9000B» → старая деталь в subject, новая в object:\n"
+        '{"subject_type":"Part","subject":"P-9000","type":"REPLACED_BY",'
+        '"object_type":"Part","object":"P-9000B"}.\n'
+        "Не добавляй коды из примеров в результат.\n"
         "Для регламента только о плановых работах без кода ошибки верни пустые списки."
     )
 
