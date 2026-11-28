@@ -116,6 +116,19 @@ def run_agent(
         messages.append(reply.as_message())
         if not reply.tool_calls:
             text = reply.content.strip()
+            if not steps and "search_knowledge" in tools and (
+                not text or "в базе знаний не найдено" in text.lower()
+            ):
+                args = {"question": question}
+                result = _call_tool(tools["search_knowledge"], args)
+                steps.append(ToolStep("search_knowledge", args, result=result, error=result.get("error")))
+                if result.get("refused") or result.get("error"):
+                    return finish(NOT_FOUND, refused=True)
+                found_results.append(result)
+                known_codes.update(find_codes(str(result)))
+                text = result.get("answer", "").strip()
+                messages.append({"role": "user", "content": f"Результат поиска по документам: {result}"})
+
             if not grounded(text):
                 messages.append(
                     {"role": "user", "content": "Исправь ответ: оставь только подтверждённые коды, цены и остатки."}

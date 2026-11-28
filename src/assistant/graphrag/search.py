@@ -41,10 +41,12 @@ def local_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
 
     undirected = graph.to_undirected(as_view=True)
     edges = set()
-    replacements = set()
+    priority = set()
     if len(anchors) == 1:
-        nearby = nx.single_source_shortest_path_length(undirected, anchors[0], cutoff=2)
+        anchor = anchors[0]
+        nearby = nx.single_source_shortest_path_length(undirected, anchor, cutoff=2)
         edges.update(graph.subgraph(nearby).edges)
+        priority.update(edge for edge in edges if anchor in edge)
     else:
         parts = set()
         for start, end in combinations(anchors, 2):
@@ -63,7 +65,7 @@ def local_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
             for _, replacement, edge in graph.out_edges(part, data=True):
                 if edge["type"] != "REPLACED_BY":
                     continue
-                replacements.add((part, replacement))
+                priority.add((part, replacement))
                 if replacement not in seen:
                     seen.add(replacement)
                     pending.append(replacement)
@@ -72,7 +74,7 @@ def local_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
     lines = []
     sources = set()
     size = 0
-    for start, end in sorted(replacements) + sorted(edges - replacements):
+    for start, end in sorted(priority) + sorted(edges - priority):
         edge = graph.edges[start, end]
         fact = f"{graph.nodes[start]['name']} -{edge['type']}-> {graph.nodes[end]['name']}"
         line = f"{len(lines) + 1}. {fact}"
@@ -93,9 +95,9 @@ def local_search(question: str, kb: KnowledgeBase, llm: LLMClient) -> Answer:
             {
                 "role": "system",
                 "content": (
-                    "Ответь по-русски, опираясь только на факты ниже. "
-                    "Не путай исходную деталь и её замену: для актуальной детали "
-                    "пройди REPLACED_BY до конца и назови последнюю деталь цепочки. "
+                    "Дай короткий ответ по-русски только на заданный вопрос, опираясь на факты ниже. "
+                    "FIXED_BY указывает на регламент, INDICATES — на отказавший узел. "
+                    "Если спрашивают актуальную деталь, назови последнюю в цепочке REPLACED_BY. "
                     f"Если фактов для ответа нет, напиши: «{NOT_FOUND}»"
                 ),
             },
